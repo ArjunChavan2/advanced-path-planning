@@ -356,13 +356,12 @@ def register(registry: Registry) -> None:
             if nav and nav.state == "running":
                 raise BridgeError("already navigating: call /mbot/nav_stop first")
             host, port = args.get("host"), args.get("port", mbot_bridge.DEFAULT_PORT)
-            if not isinstance(host, str) or not host.strip() or any(c in host for c in " /\\\r\n"):
-                raise BridgeError("invalid host")
-            port = parse_port(port)
+            host, url_port = mbot_bridge.parse_host(host)
+            port = parse_port(url_port if url_port is not None and "port" not in args else port)
             goal = mbot_bridge.parse_xy(args.get("goal"))
             if goal is None:
                 raise BridgeError("malformed goal")
-            nav = Navigator(BridgeIo(host.strip(), port), goal, radius=number(args, "radius", 0.15, 0.0, 2.0),
+            nav = Navigator(BridgeIo(host, port), goal, radius=number(args, "radius", 0.15, 0.0, 2.0),
                             decay=number(args, "decay", 0.30, 0.0, 2.0), lookahead=number(args, "lookahead", 0.5, 0.2, 2.0),
                             backup_m=number(args, "backup_m", 0.10, 0.0, 0.5))
             nav.io.get_pose()  # fail now, not in the thread, if the bridge is down

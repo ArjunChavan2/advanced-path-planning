@@ -10,7 +10,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 
-from mbot_bridge import BridgeError  # noqa: E402
+from mbot_bridge import BridgeError, parse_host  # noqa: E402
 from mbot_nav import Navigator, parse_port, register  # noqa: E402
 from registry import Registry  # noqa: E402
 
@@ -176,6 +176,14 @@ class NavTest(unittest.TestCase):
                 parse_port(bad)
         self.assertEqual(parse_port(5005), 5005)
         self.assertEqual(parse_port("5005"), 5005)
+
+    def test_parse_host_accepts_urls(self):
+        for text, want in (("203.0.113.7", ("203.0.113.7", None)), ("http://203.0.113.7/", ("203.0.113.7", None)),
+                           (" HTTP://mbot.local:5005/x ", ("mbot.local", 5005)), ("192.168.3.1:5005", ("192.168.3.1", 5005))):
+            self.assertEqual(parse_host(text), want, text)
+        for bad in ("", "http://", "a b", "host:abc", 5, None):
+            with self.assertRaises(BridgeError, msg=repr(bad)):
+                parse_host(bad)
 
     def test_nav_services_validate_without_touching_a_robot(self):
         reg = Registry()

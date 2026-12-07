@@ -446,6 +446,21 @@ def _pose_stamped(x: float, y: float) -> dict:
             "pose": {"position": {"x": x, "y": y, "z": 0.0}, "orientation": _IDENTITY}}
 
 
+def parse_host(value: Any) -> tuple[str, int | None]:
+    """'192.168.3.1', 'mbot.local', 'http://192.168.3.1/' or '192.168.3.1:5005' -> (host, port or None)."""
+    if not isinstance(value, str):
+        raise BridgeError("invalid host")
+    text = value.strip()
+    for scheme in ("http://", "https://", "ws://", "wss://"):
+        if text.lower().startswith(scheme):
+            text = text[len(scheme):]
+    text = text.split("/", 1)[0]
+    host, _, port = text.partition(":")
+    if not host or any(c in host for c in " \\\r\n") or (port and not port.isdigit()):
+        raise BridgeError("invalid host")
+    return host, int(port) if port else None
+
+
 def register(registry: Registry) -> None:
     target: dict[str, Any] = {}  # {"host", "port"} once /mbot/connect succeeded
 
@@ -459,14 +474,15 @@ def register(registry: Registry) -> None:
 
     def connect(args: dict) -> dict:
         host, port = args.get("host"), args.get("port", DEFAULT_PORT)
-        if not isinstance(host, str) or not host.strip() or any(c in host for c in " /\\\r\n"):
-            raise BridgeError("invalid host")
+        host, url_port = parse_host(host)
+        if url_port is not None and "port" not in args:
+            port = url_port
         if isinstance(port, str) and port.strip().isdigit():
             port = int(port)
         if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
             raise BridgeError("invalid port")
-        pose = get_pose(host.strip(), port)  # proves the bridge is up and SLAM is publishing
-        target.update(host=host.strip(), port=port)
+        pose = get_pose(host, port)  # proves the bridge is up and SLAM is publishing
+        target.update(host=host, port=port)
         return {"pose": pose}
 
     def need_target() -> tuple[str, int]:
