@@ -242,9 +242,15 @@ class Navigator:
 
     def recover(self) -> str:
         self.io.stop()
-        if self.path is None:  # no plan: wait for a newer map, give up after max_noplan tries
+        if self.path is None:  # no plan: wait for a newer map, back up once if something may be touching the robot, then give up
             if self.noplan >= self.max_noplan:
-                self._finish("failed", "no path to the goal on the current map")
+                if self.recoveries >= self.max_recoveries or self.backup_m <= 0:
+                    self._finish("failed", "no path to the goal on the current map")
+                    return RUNNING
+                self.recoveries += 1
+                self.log(f"recovery {self.recoveries}: no path, backing up {self.backup_m:.2f} m to clear the robot")
+                self.io.back_up(self.backup_m)
+                self.noplan, self.map_t, self.plan_failed_map = 0, -math.inf, -math.inf  # fetch a fresh map, replan
             return RUNNING
         self.recoveries += 1
         if self.recoveries > self.max_recoveries:

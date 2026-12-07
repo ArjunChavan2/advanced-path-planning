@@ -105,6 +105,24 @@ class NavTest(unittest.TestCase):
         self.assertGreaterEqual(nav.recoveries, 1)
         self.assertGreaterEqual(sim.backups, 1)
 
+    def test_wall_appearing_on_the_robot_is_cleared_by_backing_up(self):
+        class BackingSim(Sim):  # back_up really moves the robot away from where it was heading
+            def send_waypoint(self, x, y, theta):
+                super().send_waypoint(x, y, theta)
+                self.heading = (x, y)
+
+            def back_up(self, meters):
+                super().back_up(meters)
+                d = math.dist(self.heading, (self.x, self.y)) or 1.0
+                self.x -= (self.heading[0] - self.x) / d * meters
+                self.y -= (self.heading[1] - self.y) / d * meters
+
+        sim = BackingSim(empty())
+        sim.changes.append((6.0, lambda d: box(d, sim.x - 0.1, sim.x + 0.3, -0.3, 0.3)))  # appears on top of the robot: no plan can start from here
+        nav = run(sim, (2.5, 0.0))
+        self.assertEqual(nav.state, "succeeded", nav.events[-8:])
+        self.assertGreaterEqual(sim.backups, 1)
+
     def test_goal_inside_a_wall_fails_without_driving(self):
         data = empty()
         box(data, 1.9, 2.1, -0.2, 0.2)
