@@ -153,6 +153,15 @@ def publish(host: str, port: int, channel: str, dtype: str, data: dict) -> None:
         ws.close()
 
 
+def get_scan(host: str, port: int) -> dict:
+    """One lidar_t scan: {"ranges": [m], "thetas": [rad]}; thetas are counter-clockwise from the robot's +x."""
+    d = _request(host, port, "LIDAR", "lidar_t")
+    d = d.get("data", d)
+    if not isinstance(d, dict) or len(d.get("ranges", ())) != len(d.get("thetas", ())):
+        raise BridgeError(f"malformed LIDAR: {str(d)[:200]}")
+    return {"ranges": [float(r) for r in d["ranges"]], "thetas": [float(t) for t in d["thetas"]]}
+
+
 def get_pose(host: str, port: int) -> dict:
     d = _request(host, port, "SLAM_POSE", "pose2D_t")
     try:

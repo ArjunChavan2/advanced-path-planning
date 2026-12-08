@@ -57,6 +57,19 @@ class Sim:
     def back_up(self, meters: float) -> None:
         self.backups += 1
 
+    def get_scan(self) -> dict:  # a lidar looking at the TRUE map (robot heading 0)
+        thetas = [math.radians(d) for d in range(0, 360, 3)]
+        ranges = []
+        for th in thetas:
+            r = 3.0
+            for k in range(1, 150):
+                x, y = self.x + k * 0.02 * math.cos(th), self.y + k * 0.02 * math.sin(th)
+                if self.true[math.floor((y - ORIGIN) / RES) * N + math.floor((x - ORIGIN) / RES)] != 0:
+                    r = k * 0.02
+                    break
+            ranges.append(r)
+        return {"ranges": ranges, "thetas": thetas}
+
     def advance(self, dt: float) -> None:
         self.t += dt
         for change in [c for c in self.changes if c[0] <= self.t]:
@@ -100,6 +113,10 @@ class NavTest(unittest.TestCase):
         true = empty()
         box(true, 1.4, 1.6, -0.15, 0.15)  # the map does not show this
         sim = Sim(empty(), true)
+
+        def no_lidar() -> dict:
+            raise BridgeError("no lidar answer")
+        sim.get_scan = no_lidar  # without the lidar only the stuck check can find it
         nav = run(sim, (2.5, 0.0))
         self.assertEqual(nav.state, "succeeded", nav.events[-8:])
         self.assertGreaterEqual(nav.recoveries, 1)
@@ -122,6 +139,19 @@ class NavTest(unittest.TestCase):
         nav = run(sim, (2.5, 0.0))
         self.assertEqual(nav.state, "succeeded", nav.events[-8:])
         self.assertGreaterEqual(sim.backups, 1)
+
+    def test_box_the_map_never_shows_is_stopped_for_by_the_lidar(self):
+        true = empty()
+        box(true, 1.0, 1.3, -0.3, 0.3)  # a box the SLAM map lacks, found before the robot touches it
+        sim = Sim(empty(), true)
+        stops = []
+        real_stop = sim.stop
+        sim.stop = lambda: (stops.append((sim.x, sim.y)), real_stop())
+        nav = run(sim, (2.5, 0.0))
+        self.assertEqual(nav.state, "succeeded", nav.events[-8:])
+        self.assertTrue(any("lidar sees" in e for e in nav.events), nav.events[-8:])
+        self.assertEqual(sim.backups, 0)  # stopped in front of it, never touched it, so never "stuck"
+        self.assertTrue(all(x < 0.8 for x, _ in stops[:1]), stops[:1])
 
     def test_goal_inside_a_wall_fails_without_driving(self):
         data = empty()

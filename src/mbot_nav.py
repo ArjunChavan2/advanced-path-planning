@@ -68,6 +68,9 @@ class BridgeIo:
     def get_raw_grid(self) -> dict:
         return mbot_bridge.get_map(self.host, self.port, 0.0)  # unpadded: 0 free, -1 unknown, 100 occupied
 
+    def get_scan(self) -> dict:
+        return mbot_bridge.get_scan(self.host, self.port)
+
     def send_waypoint(self, x: float, y: float, theta: float) -> None:
         mbot_bridge.send_path(self.host, self.port, [{"x": x, "y": y, "theta": theta}])
 
@@ -87,12 +90,13 @@ class Navigator:
     def __init__(self, io: Any, goal: tuple[float, float], radius: float = 0.15, decay: float = 0.30,
                  lookahead: float = 0.5, goal_tol: float = 0.10, backup_m: float = 0.10, map_every: float = 2.0,
                  stuck_s: float = 6.0, stuck_move: float = 0.05, max_recoveries: int = 3, max_noplan: int = 3,
-                 timeout_s: float = 300.0, period: float = 0.5, resend_s: float = 2.0, block_r: float = 0.20,
+                 timeout_s: float = 300.0, period: float = 0.5, resend_s: float = 2.0, block_r: float = 0.20, stop_m: float = 0.40,
                  clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep) -> None:
         self.io, self.goal, self.radius, self.decay = io, goal, radius, decay
         self.lookahead, self.goal_tol, self.backup_m, self.map_every = lookahead, goal_tol, backup_m, map_every
         self.stuck_s, self.stuck_move, self.max_recoveries, self.max_noplan = stuck_s, stuck_move, max_recoveries, max_noplan
         self.timeout_s, self.period, self.resend_s, self.block_r = timeout_s, period, resend_s, block_r
+        self.stop_m, self.scan = stop_m, None
         self.clock, self.sleep = clock, sleep
         self.lock, self._stop = threading.RLock(), threading.Event()
         self.state, self.message = "running", ""
@@ -119,7 +123,7 @@ class Navigator:
         self.root = fallback(
             node("at_goal", self.at_goal),
             sequence(fallback(node("plan_ok", self.plan_ok), node("replan", self.replan)),
-                     node("progressing", self.progressing), node("follow", self.follow)),
+                     node("progressing", self.progressing), node("clear_ahead", self.clear_ahead), node("follow", self.follow)),
             node("recover", self.recover))
 
     # -- helpers ----------------------------------------------------------------------------------------
@@ -221,6 +225,44 @@ class Navigator:
         self.log(f"stuck: moved {moved:.2f} m in {self.stuck_s:.0f} s")
         return FAILURE
 
+    def clear_ahead(self) -> str:
+        """The lidar sees something in the way that the SLAM map shows as free (a box the map has not caught up with)."""
+        if not self.scan or not self.path:
+            return SUCCESS
+        px, py, th = self.pose["x"], self.pose["y"], self.pose.get("theta", 0.0)
+        ahead = next((q for q in self.path[self.pi:] if math.dist(q, (px, py)) >= 0.3), self.path[-1])  # where the route goes next
+        want = math.atan2(ahead[1] - py, ahead[0] - px)
+        hits = []
+        for r, t in sorted(zip(self.scan["ranges"], self.scan["thetas"])):
+            a = th + t
+            off = abs((a - want + math.pi) % math.tau - math.pi)
+            if 0.12 < r < self.stop_m and off < math.radians(30):
+                p = (px + r * math.cos(a), py + r * math.sin(a))
+                # a mapped obstacle only matters head-on and very close (the path may legitimately pass walls at the robot radius)
+                if (self._unmapped(p) or (r < 0.22 and off < math.radians(20))) and all(math.dist(p, q) >= 0.15 for _, q in hits):
+                    hits.append((r, p))
+        if not hits:
+            return SUCCESS
+        self.io.stop()
+        self.recoveries += 1
+        if self.recoveries > self.max_recoveries:
+            self._finish("failed", f"lidar keeps seeing obstacles on the route, giving up after {self.max_recoveries} recoveries")
+            return RUNNING  # stop the tick here: no follow, no recover
+        for _, (hx, hy) in hits[:8]:  # the whole visible face, so the next plan cannot just slip past one marked spot
+            d = math.dist((hx, hy), (px, py)) or 1e-6
+            self.blocked.append((hx + (hx - px) / d * 0.1, hy + (hy - py) / d * 0.1))  # just past the hit, clear of the robot
+        self.log(f"recovery {self.recoveries}: lidar sees an obstacle {hits[0][0]:.2f} m ahead (map lacks it or it is head-on and very close), marked {min(len(hits), 8)} spots blocked")
+        self.path, self.map_t, self.plan_failed_map, self.sent = None, -math.inf, -math.inf, None
+        return FAILURE
+
+    def _unmapped(self, p: tuple[float, float]) -> bool:
+        info = self.raw["info"]
+        res, w, h = info["resolution"], info["width"], info["height"]
+        cx = math.floor((p[0] - info["origin"]["position"]["x"]) / res)
+        cy = math.floor((p[1] - info["origin"]["position"]["y"]) / res)
+        return all(0 <= cx + dx < w and 0 <= cy + dy < h and self.raw["data"][(cy + dy) * w + cx + dx] == 0
+                   for dx in (-1, 0, 1) for dy in (-1, 0, 1))
+
     def follow(self) -> str:
         px, py = self.pose["x"], self.pose["y"]
         window = range(self.pi, min(len(self.path), self.pi + 40))
@@ -275,8 +317,14 @@ class Navigator:
         pose = self.io.get_pose()  # robot I/O first, outside the lock (each call can block for seconds)
         now = self.clock()
         raw = self.io.get_raw_grid() if self.raw is None or now - self.map_t >= self.map_every else None
+        scan = None
+        if hasattr(self.io, "get_scan"):
+            try:
+                scan = self.io.get_scan()
+            except BridgeError:  # no lidar answer this tick: the map-based checks still run
+                pass
         with self.lock:
-            self.pose = pose
+            self.pose, self.scan = pose, scan
             if raw is not None:
                 self.raw, self.map_t = raw, now
             self.history.append((now, self.pose["x"], self.pose["y"]))
