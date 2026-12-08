@@ -153,6 +153,19 @@ class NavTest(unittest.TestCase):
         self.assertEqual(sim.backups, 0)  # stopped in front of it, never touched it, so never "stuck"
         self.assertTrue(all(x < 0.8 for x, _ in stops[:1]), stops[:1])
 
+    def test_blocked_marks_are_used_by_one_plan_then_forgotten(self):
+        sim = Sim(empty())
+        nav = Navigator(sim, (2.5, 0.0), clock=lambda: sim.t, sleep=sim.advance)
+        nav.pose, nav.raw, nav.map_t = sim.get_pose(), sim.get_raw_grid(), 0.0
+        nav.blocked = [(1.0, 0.0)]
+        self.assertEqual(nav.replan(), "success")
+        self.assertTrue(all(math.dist(p, (1.0, 0.0)) > 0.2 for p in nav.path), "the plan must avoid the mark")
+        self.assertEqual(nav.blocked, [])
+        self.assertEqual(nav.used_blocked, [(1.0, 0.0)])
+        nav.map_t = 1.0
+        self.assertEqual(nav.replan(), "success")
+        self.assertTrue(any(math.dist(p, (1.0, 0.0)) < 0.1 for p in nav.path), "the next plan has forgotten the mark")
+
     def test_goal_inside_a_wall_fails_without_driving(self):
         data = empty()
         box(data, 1.9, 2.1, -0.2, 0.2)

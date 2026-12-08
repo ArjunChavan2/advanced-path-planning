@@ -109,7 +109,8 @@ class Navigator:
         self.pi = 0
         self.carrot: tuple[float, float] | None = None
         self.sent: tuple[float, float, float] | None = None  # x, y, time
-        self.blocked: list[tuple[float, float]] = []
+        self.blocked: list[tuple[float, float]] = []  # marks for the NEXT plan only: each plan uses them once, then forgets them
+        self.used_blocked: list[tuple[float, float]] = []  # the marks the latest plan used (kept only to draw)
         self.history: deque = deque()
         self.follow_since: float | None = None  # when the current stretch of driving began
         self.checked_map = -math.inf
@@ -193,6 +194,10 @@ class Navigator:
                 return FAILURE
         return SUCCESS
 
+    def _forget_marks(self) -> None:
+        """Each plan uses the hand-marked blocked spots once; the next plan must find obstacles again."""
+        self.used_blocked, self.blocked, self._padded = self.blocked, [], {}
+
     def replan(self) -> str:
         if self.plan_failed_map == self.map_t:  # nothing new to plan on yet
             return FAILURE
@@ -207,7 +212,9 @@ class Navigator:
             self.path_radius, self.pi, self.replans, self.noplan = r, 0, self.replans + 1, 0
             self.sent = None
             self.log(f"plan {self.replans}: {len(self.path)} cells at radius {r:.2f} m")
+            self._forget_marks()
             return SUCCESS
+        self._forget_marks()
         self.plan_failed_map = self.map_t
         self.noplan += 1
         self.log(f"no path on this map ({self.noplan}/{self.max_noplan})")
@@ -374,7 +381,7 @@ class Navigator:
         with self.lock:
             self._snap = {"state": self.state, "message": self.message, "pose": self.pose, "goal": list(self.goal),
                     "path": [list(p) for p in self.path or []], "carrot": self.carrot and list(self.carrot),
-                    "blocked": [list(b) for b in self.blocked], "replans": self.replans,
+                    "blocked": [list(b) for b in self.used_blocked + self.blocked], "replans": self.replans,
                     "recoveries": self.recoveries, "tree": dict(self.tree), "events": list(self.events[-30:])}
 
 
