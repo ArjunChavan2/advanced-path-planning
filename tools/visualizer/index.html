@@ -84,8 +84,10 @@
   .mode-opt { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: normal; cursor: pointer; }
   .mode-opt input { margin: 0; }
 
-#btBox { margin-top: 12px; overflow-x: auto; border: 1px solid #c8cdd4; border-radius: 6px; background: #fff; }
-#btTree { display: block; min-width: 720px; width: 100%; height: auto; }
+#mapRow { display: flex; gap: 14px; align-items: flex-start; flex-wrap: wrap; }
+#btCol { flex: 1 1 340px; min-width: 0; }
+#btBox { margin-top: 0; overflow-x: auto; border: 1px solid #c8cdd4; border-radius: 6px; background: #fff; }
+#btTree { display: block; min-width: 340px; width: 100%; height: auto; }
 #btTree .bt-edge { stroke: #8a94a3; stroke-width: 2; fill: none; }
 #btTree .bt-box { fill: #eef2f7; stroke: #b7c4d3; stroke-width: 1.5; }
 #btTree .ctrl .bt-box { fill: #0f766e; stroke: #0f766e; }
@@ -233,9 +235,11 @@
       <span><span class="swatch" style="background:var(--path)"></span>A* path (planned)</span>
       <span><span class="swatch" style="background:#7b2cbf"></span>Waypoints sent (robot drives straight between)</span>
     </div>
+    <div id="mapRow">
     <canvas id="grid" width="400" height="300"></canvas>
-    <div id="btBox"><svg id="btTree" viewBox="0 0 1000 400" role="img" aria-label="Behavior tree, live"></svg></div>
-    <div class="hint">Behavior tree (live while the tree drives): <b style="color:#15803d">green = worked</b>, <b style="color:#c2410c">orange = failed</b>, <b style="color:#1d4ed8">blue = still working</b>, faded = not reached this tick. "?" tries children in order until one has not failed; "→" runs them in order until one has not worked.</div>
+    <div id="btCol"><div id="btBox"><svg id="btTree" viewBox="0 0 1000 400" role="img" aria-label="Behavior tree, live"></svg></div>
+    <div class="hint">Behavior tree (live while the tree drives): <b style="color:#15803d">green = worked</b>, <b style="color:#c2410c">orange = failed</b>, <b style="color:#1d4ed8">blue = still working</b>, faded = not reached this tick. "?" tries children in order until one has not failed; "→" runs them in order until one has not worked.</div></div>
+    </div>
     <div class="hint">Cell (0,0) is bottom-left, matching the world-frame origin convention in map_store.py. x grows right, y up, θ counter-clockwise from +x (right-handed).</div>
   </div>
 </div>
@@ -315,7 +319,9 @@ function draw() {
       VW = Math.min(width, x1 + m + 1) - VX0; VH = Math.min(height, y1 + m + 1) - VY0;
     }
   }
-  CELL_PX = Math.max(2, Math.min(30, Math.floor(800 / Math.max(VW, VH))));
+  const room = document.getElementById('mapRow').clientWidth;  // leave 360 px for the behavior tree beside the map when the window allows
+  const maxPx = room > 760 ? Math.max(400, room - 360) : 800;
+  CELL_PX = Math.max(2, Math.min(30, Math.floor(maxPx / Math.max(VW, VH))));
   canvas.width = VW * CELL_PX;
   canvas.height = VH * CELL_PX;
 
