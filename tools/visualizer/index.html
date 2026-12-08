@@ -237,7 +237,8 @@
     </div>
     <div id="mapRow">
     <canvas id="grid" width="400" height="300"></canvas>
-    <div id="btCol"><div id="btBox"><svg id="btTree" viewBox="0 0 1000 400" role="img" aria-label="Behavior tree, live"></svg></div>
+    <div id="btCol"><div id="btCounts" class="hint" style="font-weight:700;font-size:15px;margin:0 0 6px">Plans: 0   Recoveries: 0</div>
+    <div id="btBox"><svg id="btTree" viewBox="0 0 1000 400" role="img" aria-label="Behavior tree, live"></svg></div>
     <div class="hint">Behavior tree (live while the tree drives): <b style="color:#15803d">green = worked</b>, <b style="color:#c2410c">orange = failed</b>, <b style="color:#1d4ed8">blue = still working</b>, faded = not reached this tick. "?" tries children in order until one has not failed; "→" runs them in order until one has not worked.</div></div>
     </div>
     <div class="hint">Cell (0,0) is bottom-left, matching the world-frame origin convention in map_store.py. x grows right, y up, θ counter-clockwise from +x (right-handed).</div>
@@ -401,13 +402,14 @@ function btEvaluate(n, leaf, out) {  // controllers' answers follow from the lea
   return ran ? r : undefined;
 }
 
-function drawBehaviorTree(tree) {  // tree: {leaf: 'success'|'failure'|'running'} from /mbot/nav_status
+function drawBehaviorTree(tree, counts = {}) {  // counts: {replan: n, recover: n} shown on those boxes  // tree: {leaf: 'success'|'failure'|'running'} from /mbot/nav_status
   const svg = document.getElementById('btTree'), NS = 'http://www.w3.org/2000/svg', W = 160, H = 50;
   const leaf = {}, code = { success: 'S', failure: 'F', running: 'R' };
   Object.entries(tree || {}).forEach(([k, v]) => { leaf[k] = code[v]; });
   const out = {}; btEvaluate(BT, leaf, out);
   const el = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); Object.entries(attrs).forEach(([k, v]) => e.setAttribute(k, v)); if (text) e.textContent = text; return e; };
   svg.replaceChildren();
+  document.getElementById('btCounts').textContent = `Plans: ${counts.replan ?? 0}   Recoveries: ${counts.recover ?? 0}`;
   (function walk(n) {
     (n.kids || []).forEach((k) => {
       const mid = n.y + H + (k.y - n.y - H) / 2;
@@ -418,7 +420,7 @@ function drawBehaviorTree(tree) {  // tree: {leaf: 'success'|'failure'|'running'
     const r = out[n.id], g = el('g', { class: `${n.sym ? 'ctrl' : ''} ${r || 'skip'}` });
     g.append(el('rect', { class: 'bt-box', x: n.x - W / 2, y: n.y, width: W, height: H, rx: 8 }));
     g.append(el('text', { x: n.x + (n.sym ? 12 : 0), y: n.y + 22, 'text-anchor': 'middle' }, n.name));
-    g.append(el('text', { class: 'sub', x: n.x + (n.sym ? 12 : 0), y: n.y + 39, 'text-anchor': 'middle' }, n.kids ? (n.sym === '?' ? 'first that works' : 'all in order') : n.id));
+    g.append(el('text', { class: 'sub', x: n.x + (n.sym ? 12 : 0), y: n.y + 39, 'text-anchor': 'middle' }, n.kids ? (n.sym === '?' ? 'first that works' : 'all in order') : (counts[n.id] === undefined ? n.id : `${n.id} · ${counts[n.id]} so far`)));
     if (n.sym) g.append(el('text', { x: n.x - W / 2 + 16, y: n.y + 33, 'text-anchor': 'middle', style: 'font-size:22px' }, n.sym));
     if (r) g.append(el('text', { class: 'badge', x: n.x + W / 2, y: n.y - 4, 'text-anchor': 'end' }, { S: '✓ worked', F: '✗ failed', R: '… working' }[r]));
     svg.append(g);
@@ -888,7 +890,7 @@ document.getElementById('mbotNavigate').addEventListener('click', async () => {
       if (r.path && r.path.length) lastPath = r.path.map(([x, y]) => worldToCell(x, y));
       lastWaypoints = r.pose && r.carrot ? [r.pose, { x: r.carrot[0], y: r.carrot[1] }] : null;
       blockedMarks = r.blocked || [];
-      drawBehaviorTree(r.tree);
+      drawBehaviorTree(r.tree, { replan: r.replans, recover: r.recoveries });
       if (++polls % 3 === 0) await refreshObstacles();  // about every 3 s
       if (r.pose) showRobotPose(r.pose);
       const last = (r.events || []).slice(-1)[0] || '';
