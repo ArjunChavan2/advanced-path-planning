@@ -83,6 +83,18 @@
   .mode-row { display: flex; flex-direction: column; gap: 6px; }
   .mode-opt { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: normal; cursor: pointer; }
   .mode-opt input { margin: 0; }
+
+#btBox { margin-top: 12px; overflow-x: auto; border: 1px solid #c8cdd4; border-radius: 6px; background: #fff; }
+#btTree { display: block; min-width: 720px; width: 100%; height: auto; }
+#btTree .bt-edge { stroke: #8a94a3; stroke-width: 2; fill: none; }
+#btTree .bt-box { fill: #eef2f7; stroke: #b7c4d3; stroke-width: 1.5; }
+#btTree .ctrl .bt-box { fill: #0f766e; stroke: #0f766e; }
+#btTree .ctrl text { fill: #fff; }
+#btTree text { font: 600 13px sans-serif; fill: #14202e; }
+#btTree .sub { font: 500 10.5px monospace; opacity: .8; }
+#btTree .S .bt-box { stroke: #15803d; stroke-width: 4; } #btTree .F .bt-box { stroke: #c2410c; stroke-width: 4; } #btTree .R .bt-box { stroke: #1d4ed8; stroke-width: 4; }
+#btTree .badge { font: 700 12px sans-serif; } #btTree .S .badge { fill: #15803d; } #btTree .F .badge { fill: #c2410c; } #btTree .R .badge { fill: #1d4ed8; }
+#btTree .skip { opacity: .35; }
 </style>
 </head>
 <body>
@@ -222,6 +234,8 @@
       <span><span class="swatch" style="background:#7b2cbf"></span>Waypoints sent (robot drives straight between)</span>
     </div>
     <canvas id="grid" width="400" height="300"></canvas>
+    <div id="btBox"><svg id="btTree" viewBox="0 0 1000 400" role="img" aria-label="Behavior tree, live"></svg></div>
+    <div class="hint">Behavior tree (live while the tree drives): <b style="color:#15803d">green = worked</b>, <b style="color:#c2410c">orange = failed</b>, <b style="color:#1d4ed8">blue = still working</b>, faded = not reached this tick. "?" tries children in order until one has not failed; "→" runs them in order until one has not worked.</div>
     <div class="hint">Cell (0,0) is bottom-left, matching the world-frame origin convention in map_store.py. x grows right, y up, θ counter-clockwise from +x (right-handed).</div>
   </div>
 </div>
@@ -355,6 +369,57 @@ function drawTrail() {
   robotTrail.forEach((p) => { const [x, y] = pt(p); ctx.beginPath(); ctx.arc(x, y, 3, 0, 7); ctx.fill(); });
   ctx.restore();
 }
+
+// ---- live behavior tree (same shape as Navigator.root in src/mbot_nav.py) ----
+const BT = { id: 'root', sym: '?', name: 'Try in order', x: 500, y: 14, kids: [
+  { id: 'at_goal', name: 'At the goal?', x: 120, y: 130 },
+  { id: 'seq', sym: '→', name: 'Drive safely', x: 520, y: 130, kids: [
+    { id: 'planfb', sym: '?', name: 'Have a good path', x: 200, y: 250, kids: [
+      { id: 'plan_ok', name: 'Path still clear?', x: 110, y: 350 },
+      { id: 'replan', name: 'Plan a new path', x: 290, y: 350 } ] },
+    { id: 'progressing', name: 'Actually moving?', x: 420, y: 250 },
+    { id: 'clear_ahead', name: 'Lidar: way clear?', x: 620, y: 250 },
+    { id: 'follow', name: 'Drive to waypoint', x: 820, y: 250 } ] },
+  { id: 'recover', name: 'Back up, re-plan', x: 900, y: 130 } ] };
+
+function btEvaluate(n, leaf, out) {  // controllers' answers follow from the leaves, exactly as in the code
+  if (!n.kids) { const v = leaf[n.id]; if (v) out[n.id] = v; return v; }
+  let r = n.sym === '?' ? 'F' : 'S', ran = false;
+  for (const k of n.kids) {
+    const kr = btEvaluate(k, leaf, out);
+    if (kr === undefined) break;
+    ran = true;
+    if (n.sym === '?' ? kr !== 'F' : kr !== 'S') { r = kr; break; }
+  }
+  if (ran) out[n.id] = r;
+  return ran ? r : undefined;
+}
+
+function drawBehaviorTree(tree) {  // tree: {leaf: 'success'|'failure'|'running'} from /mbot/nav_status
+  const svg = document.getElementById('btTree'), NS = 'http://www.w3.org/2000/svg', W = 160, H = 50;
+  const leaf = {}, code = { success: 'S', failure: 'F', running: 'R' };
+  Object.entries(tree || {}).forEach(([k, v]) => { leaf[k] = code[v]; });
+  const out = {}; btEvaluate(BT, leaf, out);
+  const el = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); Object.entries(attrs).forEach(([k, v]) => e.setAttribute(k, v)); if (text) e.textContent = text; return e; };
+  svg.replaceChildren();
+  (function walk(n) {
+    (n.kids || []).forEach((k) => {
+      const mid = n.y + H + (k.y - n.y - H) / 2;
+      const e = el('path', { class: 'bt-edge', d: `M${n.x} ${n.y + H} V${mid} H${k.x} V${k.y}` });
+      if (!out[k.id]) e.setAttribute('opacity', '0.35');
+      svg.append(e); walk(k);
+    });
+    const r = out[n.id], g = el('g', { class: `${n.sym ? 'ctrl' : ''} ${r || 'skip'}` });
+    g.append(el('rect', { class: 'bt-box', x: n.x - W / 2, y: n.y, width: W, height: H, rx: 8 }));
+    g.append(el('text', { x: n.x + (n.sym ? 12 : 0), y: n.y + 22, 'text-anchor': 'middle' }, n.name));
+    g.append(el('text', { class: 'sub', x: n.x + (n.sym ? 12 : 0), y: n.y + 39, 'text-anchor': 'middle' }, n.kids ? (n.sym === '?' ? 'first that works' : 'all in order') : n.id));
+    if (n.sym) g.append(el('text', { x: n.x - W / 2 + 16, y: n.y + 33, 'text-anchor': 'middle', style: 'font-size:22px' }, n.sym));
+    if (r) g.append(el('text', { class: 'badge', x: n.x + W / 2, y: n.y - 4, 'text-anchor': 'end' }, { S: '✓ worked', F: '✗ failed', R: '… working' }[r]));
+    svg.append(g);
+  })(BT);
+}
+drawBehaviorTree({});
+
 function drawBlocked() {  // red rings where the navigator marked a spot blocked (it plans around these)
   if (!blockedMarks.length || !currentMap) return;
   const { resolution: res, origin } = currentMap.info;
@@ -817,6 +882,7 @@ document.getElementById('mbotNavigate').addEventListener('click', async () => {
       if (r.path && r.path.length) lastPath = r.path.map(([x, y]) => worldToCell(x, y));
       lastWaypoints = r.pose && r.carrot ? [r.pose, { x: r.carrot[0], y: r.carrot[1] }] : null;
       blockedMarks = r.blocked || [];
+      drawBehaviorTree(r.tree);
       if (++polls % 3 === 0) await refreshObstacles();  // about every 3 s
       if (r.pose) showRobotPose(r.pose);
       const last = (r.events || []).slice(-1)[0] || '';

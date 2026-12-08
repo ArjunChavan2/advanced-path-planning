@@ -337,6 +337,7 @@ class Navigator:
             self.history.append((now, self.pose["x"], self.pose["y"]))
             while self.history and now - self.history[0][0] > self.stuck_s * 2:
                 self.history.popleft()
+            self.tree = {}  # this tick's answers only, so the visualizer shows what ran now
             self.root()  # shortcut: leaves still send waypoints / stop / back up under the lock; status() reads a snapshot, so that cannot freeze it
             self._snapshot()
 
