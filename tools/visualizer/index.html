@@ -146,7 +146,9 @@
       <label class="mode-opt"><input type="checkbox" id="mbotLive" checked> Poll robot pose while driving (every 1 s)</label>
     </div>
     <button id="mbotConnect">Connect</button>
-    <button id="mbotGetMap" class="secondary">Load robot map</button>
+    <button id="mbotGetMap" class="secondary">Load robot map (base map)</button>
+    <button id="mbotRefresh" class="secondary" title="Re-read the live map; obstacles added since the base map show in orange">Show new obstacles</button>
+    <div id="newObstacles" class="hint"></div>
     <button id="mbotNavigate">Navigate to goal (B)</button>
     <button id="mbotStop" class="secondary">Stop</button>
     <div id="mbotStatus" class="hint">Not connected. Drives the real robot; keep it clear and be ready to stop it.</div>
@@ -307,7 +309,8 @@ function draw() {
     for (let cx = VX0; cx < VX0 + VW; cx++) {
       const free = isFree(cx, cy);
       const py = (VH - 1 - (cy - VY0)) * CELL_PX;
-      ctx.fillStyle = free ? getVar('--free') : (occupancy(cx, cy) < 0 ? '#d4d4c8' : (occupancy(cx, cy) === 99 ? '#d9b8b4' : getVar('--obstacle')));
+      const added = baseData && occupancy(cx, cy) === 100 && baseData[cy * width + cx] !== 100;  // not on the base map
+      ctx.fillStyle = added ? '#f08c00' : free ? getVar('--free') : (occupancy(cx, cy) < 0 ? '#d4d4c8' : (occupancy(cx, cy) === 99 ? '#d9b8b4' : getVar('--obstacle')));
       ctx.fillRect((cx - VX0) * CELL_PX, py, CELL_PX, CELL_PX);
       if (CELL_PX >= 8) {
         ctx.strokeStyle = getVar('--grid-line');
@@ -336,6 +339,7 @@ function draw() {
   if (start) drawPin(start, getVar('--start'), 'A');
   if (goal) drawPin(goal, getVar('--goal'), 'B');
   drawWaypoints();
+  drawBlocked();
   drawTrail();
   drawHeading();
 }
@@ -351,6 +355,32 @@ function drawTrail() {
   robotTrail.forEach((p) => { const [x, y] = pt(p); ctx.beginPath(); ctx.arc(x, y, 3, 0, 7); ctx.fill(); });
   ctx.restore();
 }
+function drawBlocked() {  // red rings where the navigator marked a spot blocked (it plans around these)
+  if (!blockedMarks.length || !currentMap) return;
+  const { resolution: res, origin } = currentMap.info;
+  ctx.strokeStyle = '#c92a2a'; ctx.lineWidth = 2;
+  blockedMarks.forEach(([x, y]) => {
+    ctx.beginPath();
+    ctx.arc(((x - origin.position.x) / res - VX0) * CELL_PX, (VH - ((y - origin.position.y) / res - VY0)) * CELL_PX, 0.2 / res * CELL_PX, 0, Math.PI * 2);
+    ctx.stroke();
+  });
+}
+
+// Re-read the robot's live map and show what is new since the base map; quiet (no log entry: the map is big).
+async function refreshObstacles() {
+  if (!baseData) return;
+  try {
+    const res = await fetch('/api/mbot/get_map', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ radius: mbotRadius() }) });
+    const sr = (await res.json()).service_response;
+    if (!sr || !sr.result || sr.values.map.data.length !== baseData.length) return;
+    currentMap = sr.values.map;
+    let n = 0;
+    currentMap.data.forEach((c, i) => { if (c === 100 && baseData[i] !== 100) n++; });
+    document.getElementById('newObstacles').textContent = n ? `${n} new obstacle cells (orange) since the base map; the planner uses the live map.` : 'No new obstacles since the base map.';
+    draw();
+  } catch (e) { /* the next refresh will try again */ }
+}
+
 function drawWaypoints() {
   if (!lastWaypoints || !currentMap) return;
   const { resolution: res, origin } = currentMap.info;
@@ -367,6 +397,8 @@ function drawWaypoints() {
 }
 
 let robotPose = null;
+let baseData = null;  // the map as loaded: obstacles that appear later are drawn in a different colour
+let blockedMarks = [];  // spots the navigator marked blocked (world x, y)
 let focusPose = null;  // where the zoomed view is centred; set from the robot's pose when the map loads or the view changes
 const wrapAngle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 const fmtTheta = (t) => `${t.toFixed(2)} rad (${(t * 180 / Math.PI).toFixed(0)}°)`;
@@ -751,7 +783,7 @@ document.getElementById('mbotGetMap').addEventListener('click', async () => {
   const v = await mbot('get_map', { radius: mbotRadius() });
   if (!v) return;
   // the gateway already published it on /map, so draw it without republishing
-  currentMap = v.map; start = null; goal = null; lastPath = null; lastWaypoints = null; focusPose = null;
+  currentMap = v.map; baseData = v.map.data.slice(); blockedMarks = []; start = null; goal = null; lastPath = null; lastWaypoints = null; focusPose = null;
   const i = v.map.info;
   document.getElementById('mapLabel').textContent = `Robot SLAM map — ${i.width}x${i.height}, resolution=${i.resolution}, origin=(${i.origin.position.x}, ${i.origin.position.y})`;
   const n = { free: 0, unknown: 0, occupied: 0, padding: 0 };
@@ -764,6 +796,7 @@ document.getElementById('mbotGetMap').addEventListener('click', async () => {
   if (p) showRobotPose(p.pose);
 });
 
+document.getElementById('mbotRefresh').addEventListener('click', refreshObstacles);
 document.getElementById('mapView').addEventListener('change', () => { focusPose = null; draw(); });
 
 document.getElementById('mbotNavigate').addEventListener('click', async () => {
@@ -776,13 +809,15 @@ document.getElementById('mbotNavigate').addEventListener('click', async () => {
       port: parseInt(document.getElementById('mbotPort').value, 10), goal: goalWorld, radius: mbotRadius(),
       decay: parseFloat(document.getElementById('mbotDecay').value) || 0 });
     if (!started) return;
-    robotTrail = []; driving = true;
+    robotTrail = []; driving = true; let polls = 0;
     while (token === navToken) {
       await sleep(1000);
       const r = await mbot('nav_status');
       if (!r || token !== navToken) break;
       if (r.path && r.path.length) lastPath = r.path.map(([x, y]) => worldToCell(x, y));
       lastWaypoints = r.pose && r.carrot ? [r.pose, { x: r.carrot[0], y: r.carrot[1] }] : null;
+      blockedMarks = r.blocked || [];
+      if (++polls % 3 === 0) await refreshObstacles();  // about every 3 s
       if (r.pose) showRobotPose(r.pose);
       const last = (r.events || []).slice(-1)[0] || '';
       setMbotStatus(`Behavior tree ${r.state}: ${r.replans} plans, ${r.recoveries} recoveries. ${r.message || last}`,
